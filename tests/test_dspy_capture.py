@@ -129,6 +129,20 @@ def test_positional_input_and_predictor_subclass_steps(tmp_path, capture_class):
     assert (agent.source, agent.call_id, agent.message) == ("agent", predictor["id"], prediction.answer)
 
 
+def test_benchmark_repeated_question_keeps_each_attempt(tmp_path, capture_class):
+    from examples.dspy_benchmarks import capture_case
+
+    case = {"id": "algebra-1", "dataset": "offline", "question": "What is x if 2x = 4?", "answer": "2"}
+    lm = DummyLM([{"plan": "Solve for x.", "answer": "4"}, {"plan": "Solve for x.", "answer": "2"}])
+    capture_case(lm, case, "cot", tmp_path)
+    capture_case(lm, case, "cot", tmp_path)
+
+    runs = sorted(tp.read.dspy(tmp_path).runs.collect(), key=lambda row: row.prediction["answer"])
+    assert len({r.run for r in runs}) == len(runs) == 2
+    assert [(r.task_id, r.question, r.status) for r in runs] == [(case["id"], case["question"], "ok")] * 2
+    assert [(r.prediction["answer"], r.score) for r in runs] == [("2", 1.0), ("4", 0.0)]
+
+
 _SECRET = "synthetic-tracepress-environment-credential"
 _CONFIG_SECRET = "synthetic-tracepress-predictor-credential"
 _INLINE_MEDIA = base64.b64encode(b"synthetic DSPy image marker").decode()
