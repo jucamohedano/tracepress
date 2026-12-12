@@ -1,6 +1,6 @@
 ---
 title: Load traces
-description: "Read traces from Harbor, Claude Code, Codex and OpenTelemetry."
+description: "Read traces from Harbor, Claude Code, Codex, DSPy and OpenTelemetry."
 ---
 
 ## Harbor
@@ -25,6 +25,92 @@ src = tp.read.claude_code(project="my-repo", limit=50)    # or tp.read.codex()
 src.sessions  # one row per session
 src.steps     # one row per step, keyed project > session > step
 ```
+
+## DSPy
+
+From the TracePress repo, run the [capture example](https://github.com/Ziems/tracepress/blob/main/examples/dspy_capture.py)
+with `OPENAI_API_KEY` set:
+
+```bash
+uv sync --locked
+uv run --locked --no-sync python examples/dspy_capture.py
+```
+
+It runs a ReAct weather demo and a scored multi-hop search over synthetic data. Each
+program invocation writes a uniquely named JSON file under `out/dspy/demo/`. Pass a
+single file or that directory to `tp.read.dspy`. The analysis below needs no API key:
+
+```python
+import tracepress as tp
+
+src = tp.read.dspy("out/dspy/demo/")
+counts = src.tool_calls.group_by("run").reduce(
+    lambda rows: {
+        "n_tools": len(rows),
+        "n_tool_errors": sum(row.is_error for row in rows),
+    },
+    columns={"n_tools": int, "n_tool_errors": int},
+)
+for row in src.runs.join(counts, on="run").collect():
+    print(row.program, row.status, row.score, row.get("n_tools", 0), row.get("n_tool_errors", 0))
+```
+
+`runs` holds the prediction, optional score, and the root call's status (`"ok"` or
+`"error"`). A run can recover from tool errors and still finish `"ok"`. Use `steps`
+for the normalized task and actions, and `tool_calls` for observed tool and interpreter
+actions. Use `calls` for the full captured tree, including nested modules and LM requests.
+Match a step's `call_id` to a call row in the same run and follow `parent_call_id` up the
+tree. Read captured payloads with `row.get("inputs")` and `row.outputs`; `row.inputs()`
+is TracePress pipeline lineage, not the DSPy input column.
+
+This is a reader for `tracepress.dspy.v1` callback captures, not DSPy SDK history or
+MLflow exports. Use `tp.read.otel` for OTLP JSON, or `tp.replay(src)` to stream a
+stored capture without rerunning the program.
+
+The callback sees DSPy modules, LMs, tools, and interpreter calls, not every Python
+function. Opaque objects may be recorded only by type. The example and reader redact
+common credentials and inline media, but do not guarantee removal of secrets or PII.
+Review captures before sharing them or sending their contents to an analysis model.
+
+### Compare benchmark captures
+
+[Explore saved captures](https://github.com/Ziems/tracepress/blob/main/examples/explore_dspy.py)
+by passing a JSON file or directory. The default summary runs offline, with no API key.
+To reproduce a small subset after `uv sync --locked`, set `OPENAI_API_KEY` for the capture
+command. This example runs Predict and Chain of Thought once each on the first MATH problem:
+
+```bash
+uv run --locked --no-sync --with pyarrow==23.0.1 python -m examples.dspy_cases
+uv run --locked --no-sync python -m examples.dspy_benchmarks out/dspy-inputs/math.json \
+  --limit 1 --program predict --program cot --workers 1 --output-dir out/dspy/subset
+uv run --locked --no-sync python examples/explore_dspy.py out/dspy/subset
+```
+
+[The manifest script](https://github.com/Ziems/tracepress/blob/main/examples/dspy_cases.py)
+downloads pinned Parquet files and writes (or replaces) three 10-case manifests in `out/dspy-inputs/`:
+
+- **MATH algebra (test):** Predict, Chain of Thought, or RLM. RLM runs generated code in DSPy's sandbox and requires `deno` on `PATH`.
+- **HotPotQA distractor (validation):** use `hotpotqa.json` and omit `--program` to run ReAct and Multi-Hop. Search uses the passages in each case; no index is needed.
+- **HoVer (train, unique three-hop claims):** use `hover.json` and omit `--program` to run ReAct and Multi-Hop. Search needs SQLite with FTS5, the `hf` CLI to fetch a pinned 2017 Wikipedia abstracts archive, and several GB of disk space. Build the local index once:
+
+  ```bash
+  archive=$(hf download --quiet dspy/cache wiki.abstracts.2017.tar.gz \
+    --revision ef6a5e72a98b47cef31574a400fea8fe149559a3)
+  uv run --locked --no-sync python -m examples.dspy_wiki "$archive" out/dspy-inputs/wiki.db
+  ```
+
+[Benchmark capture](https://github.com/Ziems/tracepress/blob/main/examples/dspy_benchmarks.py)
+and the optional `--analyze` flag on `explore_dspy.py` both call OpenAI's `gpt-4.1-mini`
+and may incur charges. `--analyze` sends steps from up to four saved runs for one question,
+compares the attempts, and links findings to recorded tool calls where available. Keep
+`--limit` and `--attempts` small: one attempt can make multiple LM calls. Reported costs
+and token counts depend on available LM metadata and may not match billing. Reusing an
+output directory skips saved attempts, including failures; use a fresh directory to rerun them.
+
+These are small, fixed examples, not leaderboard results. The mean score excludes runs
+without a score. Normalized exact match can reject equivalent answers, and supporting-page
+recall counts titles returned by search, not whether the answer is correct. `Recovered`
+counts runs that finished successfully despite a recorded call error.
 
 ## OpenTelemetry
 

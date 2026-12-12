@@ -50,13 +50,23 @@ See [Load traces](/cookbooks/sources).
 | `tp.read.atif(path)` | ATIF trajectories: a file, directory, glob or list. | `trajectories`, `steps`, `tool_calls` (`trajectory > step`) |
 | `tp.read.claude_code(path=None, project=None, limit=None, subagents=True, inherited=False)` | Claude Code or Agent SDK sessions, `~/.claude/projects` by default. | `sessions`, `steps`, `tool_calls` (`project > session > step`) |
 | `tp.read.codex(path=None, project=None, limit=None)` | Codex CLI sessions, `~/.codex/sessions` by default. | same as Claude Code |
+| `tp.read.dspy(path)` | TracePress DSPy capture JSON: a file or a directory of direct `*.json` files, one finished run per file. | `runs` (`run`), `calls` (`run > call`), `steps` (`run > step`), `tool_calls` (`run > step > call`) |
 | `tp.read.otel(path)` | OTLP JSON files: a file, directory, glob or list. | `traces`, `spans`, `steps`, `tool_calls` (`trace > step`) |
 | `tp.watch.otlp(port=4318, host="127.0.0.1", settle=2.0, idle_timeout=300.0)` | Live traces over OTLP/HTTP at `/v1/traces`. | same as `read.otel` |
 | `tp.replay(source, speed=None, seed=0, drop_closes=0.0, shuffle_within=0, duplicates=0.0)` | A stored source played back as a stream, in timestamp order. `speed=30` is 30x real time. The other arguments inject faults for testing. | same as `source` |
 | `tp.from_pandas(df, levels)` | A DataFrame; `levels` are the key columns, outermost first. | a single table |
 | `tp.from_rows(rows)` | Rows you collected earlier. | a single table |
 
-`tp.read.dspy` and `tp.read.chatgpt` are planned and raise `NotImplementedError` for now.
+For `tp.read.dspy`, `path` is a `str` or `pathlib.Path`. The reader needs no credentials and
+accepts only captures marked `"tracepress.dspy.v1"`, not DSPy SDK history or MLflow exports.
+`runs` includes the program, prediction, optional `score`, and root `status` and `error`.
+`calls` preserves the callback tree (`call_id`, `parent_call_id`, `depth`); `steps` and
+`tool_calls` project observed actions and link back by `call_id` within a run. On a `calls`
+row, `row.get("inputs")` reads the captured input column; `row.inputs()` is pipeline lineage.
+A missing or empty source raises `FileNotFoundError`; invalid captures and duplicate run IDs
+raise `ValueError` during iteration. See [DSPy capture](/cookbooks/sources#dspy) for an example.
+
+`tp.read.chatgpt` is planned and raises `NotImplementedError` for now.
 
 ## Table
 

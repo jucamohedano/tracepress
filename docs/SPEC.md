@@ -184,8 +184,8 @@ Built and tested: the plan/runtime/event engine; `map`, `filter`, `select`, `exp
 `group_by(...).reduce` (Python), `lm_map`, `lm_filter`, `lm_extract`, `lm_reduce` (with
 tree merge and `emit="update"` / `tp.every(n)`), `lm_fold`; `collect` / `acollect` /
 `to_pandas` / `tp.collect(*tables)` / `table.events()` / `from_rows` / `from_pandas`;
-ATIF, Harbor, Claude Code, Codex and OpenTelemetry adapters; the live OTLP receiver
-(`tp.watch.otlp`); placeholder adapters; `tp.replay`.
+ATIF, Harbor, Claude Code, Codex, DSPy and OpenTelemetry adapters; the live OTLP receiver
+(`tp.watch.otlp`); a placeholder for ChatGPT exports; `tp.replay`.
 
 Batch-vs-replay equivalence (same keys and values) holds in the tests for reduces, folds
 and provisional reduces under every fault setting. On the real Harbor sample (6 tasks,
@@ -297,7 +297,7 @@ Placeholders exist so no single format shapes the design. Unimplemented adapters
 | `tp.read.codex` | Codex CLI rollout `.jsonl` | project > session > step | v1 |
 | `tp.read.otel` | OpenTelemetry spans (GenAI, OpenInference, OpenLLMetry) as OTLP JSON | trace > span, trace > step | v1 |
 | `tp.watch.otlp` | Live OTLP/HTTP receiver (protobuf or JSON) | trace > span, trace > step | v1 |
-| `tp.read.dspy` | DSPy program traces | run > module call (nested) > LM call | placeholder |
+| `tp.read.dspy` | TracePress DSPy capture JSON | run > call, run > step | v1 |
 | `tp.read.chatgpt` | ChatGPT conversation exports | conversation > message (branching tree) | placeholder |
 
 OpenTelemetry and ChatGPT exports are trees of variable depth, not fixed levels. The
@@ -380,6 +380,49 @@ Handling:
   lines repeat the response items, so only their token counts are read. The older bare
   rollout format is read too.
 - A torn last line (a session still being written) is skipped.
+
+### DSPy adapter
+
+`tp.read.dspy(path)` takes a `str` or `Path` for one JSON file or a directory of direct
+`*.json` files. Each file contains one finished invocation (successful or failed) and
+has the marker `"format": "tracepress.dspy.v1"`. The capture records `dspy_version`,
+`run_id` (the root call ID), a `task` object, and an ordered `calls` array. It may
+include `model`, `prediction`, `completions`, and a numeric `score` (null if unscored).
+Each call has `id`, `parent_id`, `kind`, `name`, and `status` (`"ok"` or `"error"`),
+with `inputs`, `outputs`, `error`, `signature`, `instructions`, `model`, `completions`,
+`started_at`, and `finished_at` when available.
+
+| Table | Grain | Columns |
+|---|---|---|
+| `runs` | run | program, model, dspy_version, task, task_id, dataset, question, score, prediction, completions, status, error, started_at, finished_at, n_calls |
+| `calls` | run > call | call_id, parent_call_id, depth, kind, name, signature, instructions, model, started_at, timestamp (call finish), inputs, outputs, completions, status, error |
+| `steps` | run > step | source, message, reasoning, tool_calls, observation, model_name, timestamp, metrics, is_sidechain, call_id, error |
+| `tool_calls` | run > step > call | call_id, name, arguments, result, is_error, timestamp |
+
+`program` comes from `task.program` or defaults to the root call's name. Run status and
+error describe the root call; child calls can fail without failing the run. A score
+measures the prediction, not execution status. `calls` preserves capture order. The
+first call is the root, and subsequent calls point to earlier parents. `steps` projects
+the task and observed actions rather than listing every wrapper call. For example, a
+parsed predictor decision can stand in for several LM requests, which remain in `calls`.
+`tool_calls` lists observed tool and interpreter actions, not proposed executions. Both
+projections link back to `calls` by `call_id` within a run.
+
+For recursive RLM runs, `calls` keeps DSPy 3.5's sandbox setup and internal forwarding
+callbacks. They are not tool executions. Only failures among these internal callbacks
+appear in `steps`, as system observations. Nested model requests and code executions
+remain visible. The reader does not invent module boundaries inside the sandbox.
+
+This is a bounded adapter. Each run closes after its rows are emitted; `tool_calls`
+also emits step closures. Use `tp.replay` to stream the recorded tables without rerunning
+DSPy. Missing paths or empty directories raise `FileNotFoundError`. Invalid captures and
+repeated run IDs raise `ValueError` during iteration. The reader needs no credentials;
+it does not read DSPy SDK history or MLflow exports. Use `tp.read.otel` for OTLP JSON.
+
+The capture recipe uses DSPy callbacks, so it does not see every Python function.
+Inputs and outputs are JSON snapshots; opaque values may be represented only by type.
+The recipe and reader redact common credentials and inline media, but are not general
+secret or PII filters. Prompts, outputs, tool results, and errors can still be sensitive.
 
 ### OpenTelemetry adapters
 

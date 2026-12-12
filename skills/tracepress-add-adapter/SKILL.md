@@ -1,6 +1,6 @@
 ---
 name: tracepress-add-adapter
-description: Add support for a new agent-trace format or source to TracePress by writing an adapter (e.g. DSPy, ChatGPT exports, Inspect AI logs, another coding agent's sessions, or a custom log format). Use when asked to load traces TracePress can't read yet, implement one of its placeholder readers, or turn some trace data into TracePress tables.
+description: Add support for a new agent-trace format or source to TracePress by writing an adapter (e.g. ChatGPT exports, Inspect AI logs, another coding agent's sessions, or a custom log format). Use when asked to load traces TracePress can't read yet, implement one of its placeholder readers, or turn some trace data into TracePress tables.
 ---
 
 # Writing a TracePress adapter
@@ -18,8 +18,8 @@ the adapter's choice. Existing adapters to copy from:
 
 ## When to use
 
-- A user has traces in a format with no reader. `tp.read.dspy` and `tp.read.chatgpt` are
-  placeholders that raise `NotImplementedError`
+- A user has traces in a format with no reader. `tp.read.chatgpt` is a
+  placeholder that raises `NotImplementedError`
   (see `adapters/placeholders.py` and "Planned adapters" in `docs/SPEC.md`).
 - Turning a one-off log format into TracePress tables
 

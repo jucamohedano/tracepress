@@ -107,6 +107,13 @@ For live or streamed traces, use the `tracepress-stream-traces` skill instead.
      tokens and `n_tool_errors` (Claude Code adds `title`, `n_subagents`). Subagent steps have
      `is_sidechain=True` and an `agent_id`. Harness-injected messages are `source="system"`.
      These are private: don't copy their contents into files the user didn't ask for.
+   - `tp.read.dspy(path)`: `tracepress.dspy.v1` callback JSON, one invocation per file, or
+     a directory of capture files. Use `runs` for `program`, `prediction`, optional `score`,
+     and root `status`; use `steps` and `tool_calls` for normalized actions, and `calls`
+     for the full recorded tree (`run > call`). Follow `call_id` and `parent_call_id` within
+     a run. Use `row.get("inputs")` to read captured inputs; `row.inputs()` is lineage.
+     Child calls can fail on successful runs. Treat captures as private even after redaction;
+     prompts, tool results, and errors can still contain secrets or PII.
    - `tp.read.otel(path)`: OTLP JSON span files. Hierarchy `trace > step` (and `trace > span`).
      Tables `traces` (status, error, tokens, input/output), `spans` (the raw tree:
      `parent_span_id, depth, span_type, attributes`), `steps` (with `agent_name, service_name`)

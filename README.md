@@ -72,8 +72,9 @@ npx skills add Ziems/tracepress
 ```
 
 **Works with:** [Harbor](https://github.com/harbor-framework/harbor) jobs, ATIF trajectories,
-Claude Code and Codex sessions, and OpenTelemetry (GenAI conventions, OpenInference, OpenLLMetry),
-from files or live. **Models:** OpenRouter, Portkey, TypeSafe's Jev, locally hosted models
+Claude Code and Codex sessions, [captured DSPy runs](docs/cookbooks/sources.mdx#dspy),
+and OpenTelemetry (GenAI conventions, OpenInference, OpenLLMetry), from files or live.
+**Models:** OpenRouter, Portkey, TypeSafe's Jev, locally hosted models
 (Ollama, vLLM), or anything DSPy supports.
 
 ## Getting started
@@ -131,14 +132,15 @@ On the sample job (10 trials, 173 LM calls, $0.03), part of the output reads:
 
 ## Runnable examples
 
-[examples/](https://github.com/Ziems/tracepress/tree/main/examples) has runnable scripts. Run them
-on your own Harbor job, such as one from
+[examples/](https://github.com/Ziems/tracepress/tree/main/examples) has runnable scripts. For the
+Harbor examples, use a job such as one from
 `harbor run -d terminal-bench-sample@2.0 -a claude-code -m anthropic/claude-opus-5-5`.
 
 | Task | Examples |
 |---|---|
 | Failure analysis | [Failure modes per task](https://github.com/Ziems/tracepress/blob/main/examples/failure_modes.py), [Terminal-Bench taxonomies](https://github.com/Ziems/tracepress/blob/main/examples/harbor_taxonomy.py) |
 | Live monitoring | [Running notes per trial](https://github.com/Ziems/tracepress/blob/main/examples/live_monitor.py), [Pipelines on a server](https://docs.tracepress.ai/cookbooks/live#keep-pipelines-running-on-a-server) |
+| DSPy tracing | [Capture ReAct and scored multi-hop runs](examples/dspy_capture.py), [compare saved runs offline](examples/explore_dspy.py), [reproduce a benchmark subset](docs/cookbooks/sources.mdx#compare-benchmark-captures) |
 | Prompt tuning | [GEPA on step kinds](https://github.com/Ziems/tracepress/blob/main/examples/optimize_step_kinds.py) |
 | Walkthrough | [A whole analysis, saved with its outputs](https://github.com/Ziems/tracepress/blob/main/examples/explore_results.ipynb) |
 

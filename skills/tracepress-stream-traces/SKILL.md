@@ -47,6 +47,9 @@ For one-off analysis of finished runs, use the `tracepress-analyze-traces` skill
    live = tp.replay(src, speed=60)  # 60x real time; speed=None = as fast as possible
    ```
 
+   For captured DSPy runs, use `tp.replay(tp.read.dspy(path))` and group `live.steps` by
+   `"run"`. This replays saved events; it does not rerun or monitor the DSPy program.
+
    Fault injection (seeded with `seed=`) tests robustness: `shuffle_within=k` (out-of-order rows),
    `duplicates=p` (rows sent twice) and `drop_closes=p` (traces that never finish; those groups
    close at the end of the stream).
