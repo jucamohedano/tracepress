@@ -13,6 +13,7 @@ from ..rows import Closed, Event, Row, RowAdded
 from ..schema import Schema
 from .atif import STEP_COLUMNS, STEP_RECORD, TOOL_CALL_COLUMNS
 from .base import Adapter
+from .dspy_sanitize import sanitize
 
 CAPTURE_FORMAT = "tracepress.dspy.v1"
 
@@ -93,7 +94,7 @@ def _load(path: Path) -> dict:
         if call.get("status") not in ("ok", "error"):
             raise ValueError(f"{path}: call {ident!r} needs status 'ok' or 'error'")
         seen.add(ident)
-    return capture
+    return sanitize(capture)
 
 
 def _run_values(capture: dict) -> dict:
