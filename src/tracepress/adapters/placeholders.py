@@ -18,5 +18,4 @@ def _planned(name: str, hierarchy: str):
     return reader
 
 
-read_dspy = _planned("DSPy", "run > module call (nested) > LM call")
 read_chatgpt = _planned("ChatGPT conversation export", "conversation > message (branching tree)")

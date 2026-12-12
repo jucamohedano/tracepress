@@ -61,10 +61,9 @@ def test_missing_paths(tmp_path):
         tp.read.harbor(tmp_path)
 
 
-@pytest.mark.parametrize("reader", ["dspy", "chatgpt"])
-def test_placeholder_adapters_raise(reader):
+def test_chatgpt_placeholder_raises():
     with pytest.raises(NotImplementedError, match="isn't implemented yet"):
-        getattr(tp.read, reader)("anything")
+        tp.read.chatgpt("anything")
 
 
 def test_atif_reader_jsonl(harbor_dir, tmp_path):

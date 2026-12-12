@@ -2,10 +2,11 @@ from .atif import ATIFAdapter, read_atif
 from .base import Adapter, RowsAdapter, from_pandas, from_rows
 from .claude_code import ClaudeCodeAdapter, read_claude_code
 from .codex import CodexAdapter, read_codex
+from .dspy import DSPyAdapter, read_dspy
 from .harbor import HarborAdapter, read_harbor
 from .otel import OTelAdapter, read_otel
 from .otlp import OTLPReceiver, otlp
-from .placeholders import read_chatgpt, read_dspy
+from .placeholders import read_chatgpt
 from .replay import ReplayAdapter, replay
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "Adapter",
     "ClaudeCodeAdapter",
     "CodexAdapter",
+    "DSPyAdapter",
     "HarborAdapter",
     "OTLPReceiver",
     "OTelAdapter",
