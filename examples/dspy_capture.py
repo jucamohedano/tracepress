@@ -73,6 +73,8 @@ def json_value(value, ancestors=frozenset()):
         return fallback
     descendants = ancestors | {id(value)}
     try:
+        if isinstance(value, dspy.FinalOutput):
+            return {"final": json_value(value.output, descendants)}
         if isinstance(value, Request):
             value = {
                 "model": value.model,

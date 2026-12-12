@@ -125,6 +125,26 @@ def _text(value: Any) -> str | None:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _sandbox_plumbing(call: dict) -> bool:
+    """DSPy 3.5 forwards sandbox operations through these reserved interpreter callbacks."""
+    if call["kind"] != "interpreter":
+        return False
+    if call["name"] in ("startup", "shutdown"):
+        return True
+    inputs = call.get("inputs")
+    if not isinstance(inputs, dict):
+        return False
+    if call["name"] == "tool_call":
+        return inputs.get("tool_name") in (
+            "__dspy_lm__",
+            "__dspy_trace__",
+            "__dspy_tool_call__",
+            "__dspy_interpreter__",
+        )
+    variables = inputs.get("variables")
+    return call["name"] == "execute" and isinstance(variables, dict) and "__dspy_spec" in variables
+
+
 def _steps(capture: dict) -> Iterator[dict]:
     """Project a task and the actual actions, not every wrapper in the call tree."""
     calls = capture["calls"]
@@ -148,7 +168,9 @@ def _steps(capture: dict) -> Iterator[dict]:
         nested = children.get(call["id"], [])
         kind, name = call["kind"], call["name"]
         result, error = call.get("outputs"), call.get("error")
-        if kind == "interpreter" and name in ("startup", "shutdown") and not error:
+        if _sandbox_plumbing(call):
+            if call["status"] == "error":
+                yield _step(call, source="system", message=name, observation=_text(error))
             continue
         if kind in ("tool", "interpreter"):
             inputs = call.get("inputs") or {}
