@@ -1,6 +1,6 @@
 ---
 title: Load trace sources
-description: "Read traces from Harbor, ATIF, Claude Code, Codex, DSPy RLM, OpenTelemetry, or your own source."
+description: "Read traces from Harbor, ATIF, Claude Code, Codex, DSPy ReAct and RLM, OpenTelemetry, or your own source."
 ---
 
 Every source exposes one or more named **tables** as attributes (`src.steps`) or via
@@ -55,20 +55,20 @@ src.tool_calls  # project > session > step > call: name, arguments, result, is_e
 For Claude Code, `subagents=False` drops subagent sidechains and `inherited=True` keeps steps
 copied from an earlier resumed/forked session.
 
-## DSPy RLM histories
+## DSPy ReAct and RLM histories
 
-Save one native DSPy 3.5 `dspy.RLM` history per JSON file. TracePress is not needed to save it:
+Save one native DSPy 3.5 `dspy.ReAct` or `dspy.RLM` history per JSON file. No callbacks are needed:
 
 ```python
 from pathlib import Path
 
-# result is the prediction returned by your dspy.RLM call.
+# result is the prediction returned by your dspy.ReAct or dspy.RLM call.
 path = Path("histories/run.json")
 path.parent.mkdir(parents=True, exist_ok=True)
 path.write_text(result.history.model_dump_json(), encoding="utf-8")
 ```
 
-Don't sort the JSON keys: fields before `repl_entry` are inputs and fields after it are outputs.
+Don't sort the JSON keys: field order separates inputs from outputs.
 
 ```python
 import tracepress as tp
@@ -76,17 +76,49 @@ import tracepress as tp
 src = tp.read.dspy("histories/")
 executions = src.steps.filter(lambda row: row.kind == "entry")
 rows = executions.select("iteration", "code", "observation").collect()
+failed_calls = src.tool_calls.filter(lambda row: row.is_error).collect()
 ```
 
 | Table | Key | Columns |
 |---|---|---|
-| `histories` | `history` (file path) | `n_steps` (all messages), `n_executions` (`entry` messages), `outputs` (final message's output fields, or `{}`) |
-| `steps` | `history > step` (one-based message order) | `kind`, `iteration`, `variables_info`, `inputs`, `outputs`, `code`, and the shared step columns |
+| `histories` | `history` (path string) | `program` (`"react"`, `"rlm"` or `"generic"`), `n_messages`, `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `messages` | `history > message` (one-based ordinal) | `fields` (sanitized original message dictionary, including unknown fields) |
+| `steps` | `history > step` (one-based message order) | `kind`, `iteration`, `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, and the shared step columns |
+| `tool_calls` | `history > step > call` (zero-based within a turn) | `call_id`, `name`, `arguments`, `result`, `is_error`, `timestamp` (`None`) |
 
-Each step is an `entry` or `extract_fallback` and has `source="agent"`. Entries put the code
+`tp.read.dspy(path)` interprets ReAct and RLM histories by default. For every accepted history,
+`src.messages` keeps the original message dictionaries in `fields`, including unknown keys and
+nested JSON values. Inline base64 media URLs are replaced with `[media omitted]`.
+
+For other histories with a nonempty `messages` list of JSON objects, opt in with `allow_generic=True`.
+TracePress preserves those messages without inferring steps, calls or outputs. For example, count
+messages with an `answer` key in each file, even if its value is `false` or `null`:
+
+```python
+src = tp.read.dspy("histories/", allow_generic=True)
+answers = src.messages.map(
+    lambda row: {"has_answer": "answer" in row.fields}, columns={"has_answer": bool}
+)
+counts = answers.group_by("history").reduce(
+    lambda rows: {"n_answers": sum(r.has_answer for r in rows)}, columns={"n_answers": int}
+).collect()
+```
+
+Generic histories have `program="generic"`, zero steps and executions, and `outputs={}`.
+
+**ReAct** produces one agent step (`kind="react"`) per turn. `reasoning` holds `next_thought`;
+`turn_budget` is a string or `None`. Nonreserved fields before `tool_calls` are inputs and those
+after it are outputs. `message` is the JSON text of the outputs, or `None` if there are none.
+`observation` is `None`: look in the step's `tool_calls` list for results.
+
+Each list item has `id`, `name`, `arguments`, `result` and `is_error`. Arguments and results
+keep their serialized JSON types. The `tool_calls` table exposes the same calls, including
+`submit`, with `id` renamed to `call_id`. IDs can repeat across turns. Within a turn, each ID
+must pair exactly one call with one result. RLM produces no call rows. `n_executions` counts only REPL entries, so it is zero for ReAct.
+
+Each **RLM** step is an `entry` or `extract_fallback` and has `source="agent"`. Entries put the code
 in `message` and the interpreter output, including any error, in `observation`.
 Use `row.get("inputs")` for the step's input fields; `row.inputs()` is for lineage.
-Inline base64 media URLs are replaced with `[media omitted]`.
 Fallback steps use the JSON text of their output fields as `message`. `iteration` keeps the
 native label (such as `"2/5"`) when present. `inputs` and `outputs` keep JSON types; a missing
 field is not the same as `false` or `0`. `iteration` and `variables_info` are separate columns.
@@ -94,7 +126,10 @@ The reader doesn't create user steps, reconstruct turns, or infer timestamps, mo
 or parent links.
 
 Pass a JSON file, a directory (searched recursively for `*.json`), a glob or a list of files.
-Empty histories and malformed or non-RLM messages are rejected during collection with `ValueError`;
+A directory can mix formats, but each file must use just one. Even with `allow_generic=True`,
+`repl_entry`, `tool_calls`, `turn_budget` and `next_thought` are reserved. Malformed ReAct or RLM
+messages never fall back to generic handling.
+Empty histories and malformed messages are rejected during collection with `ValueError`;
 message errors include the file and message index. Missing files raise `FileNotFoundError`.
 
 Collecting and filtering rows runs locally without an LM. Histories can contain sensitive
