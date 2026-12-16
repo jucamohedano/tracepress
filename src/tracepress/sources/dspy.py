@@ -1,4 +1,4 @@
-"""DSPy 3.5 RLM and ReAct histories saved with result.history.model_dump_json()."""
+"""Native DSPy 3.5 histories, with step projections for RLM and ReAct."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from dspy.adapters.types.base_type import CUSTOM_TYPE_START_IDENTIFIER
@@ -121,7 +122,14 @@ def _step(message: dict) -> dict:
     }
 
 
-def _load_steps(path: Path) -> list[dict]:
+@dataclass
+class _History:
+    program: str
+    messages: list[dict]
+    steps: list[dict]
+
+
+def _load_history(path: Path, *, allow_generic: bool = False) -> _History:
     try:
         text = path.read_text(encoding="utf-8")
         history = _clean_content(json.loads(text))
@@ -129,19 +137,28 @@ def _load_steps(path: Path) -> list[dict]:
         raise ValueError(f"{path}: invalid DSPy history JSON: {exc}") from exc
     messages = history.get("messages") if isinstance(history, dict) else None
     if not isinstance(messages, list) or not messages:
-        raise ValueError(f"{path}: expected a DSPy RLM or ReAct history with a non-empty messages list")
+        raise ValueError(f"{path}: expected a DSPy history with a non-empty messages list")
     steps = []
+    program = ""
     for i, message in enumerate(messages, 1):
         try:
             if not isinstance(message, dict):
                 raise TypeError("expected a message object")
-            step = _step(message)
-            if steps and (step["kind"] == "react") != (steps[0]["kind"] == "react"):
-                raise ValueError("mixed RLM and ReAct messages")
-            steps.append(step)
+            # Never reinterpret a malformed agent event as an ordinary message.
+            if message.keys() & {"repl_entry", "tool_calls", "next_thought", "turn_budget"}:
+                step = _step(message)
+                kind = "react" if step["kind"] == "react" else "rlm"
+                steps.append(step)
+            elif allow_generic:
+                kind = "generic"
+            else:
+                raise ValueError("unrecognized history; pass allow_generic=True for custom messages")
+            if program and program != kind:
+                raise ValueError("mixed message formats within one history")
+            program = kind
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"{path}: invalid DSPy history event at message {i}") from exc
-    return steps
+    return _History(program, messages, steps)
 
 
 class DSPySource(Source):
@@ -149,30 +166,34 @@ class DSPySource(Source):
 
     levels = ("history", "step")
 
-    def __init__(self, paths: list[Path]):
+    def __init__(self, paths: list[Path], *, allow_generic: bool = False):
         self.paths = paths
-        self._parsed: dict[Path, list[dict]] = {}
-        self._inflight: dict[tuple[asyncio.AbstractEventLoop, Path], asyncio.Task[list[dict]]] = {}
+        self.allow_generic = allow_generic
+        self._parsed: dict[Path, _History] = {}
+        self._inflight: dict[tuple[asyncio.AbstractEventLoop, Path], asyncio.Task[_History]] = {}
 
-    async def _load(self, path: Path) -> list[dict]:
-        """Share a parse when histories and steps consume the same file concurrently."""
+    async def _load(self, path: Path) -> _History:
+        """Share a parse when tables consume the same file concurrently."""
         if path in self._parsed:
             return self._parsed[path]
         key = (asyncio.get_running_loop(), path)
         task = self._inflight.get(key)
         if task is None:
-            task = asyncio.create_task(asyncio.to_thread(_load_steps, path))
+            task = asyncio.create_task(asyncio.to_thread(_load_history, path, allow_generic=self.allow_generic))
             self._inflight[key] = task
         try:
-            steps = await asyncio.shield(task)
+            history = await asyncio.shield(task)
         finally:
             self._inflight.pop(key, None)
-        self._parsed[path] = steps
-        return steps
+        self._parsed[path] = history
+        return history
 
     def tables(self) -> dict[str, Schema]:
         return {
-            "histories": Schema(("history",), {"program": str, "n_steps": int, "n_executions": int, "outputs": dict}),
+            "histories": Schema(
+                ("history",), {"program": str, "n_messages": int, "n_steps": int, "n_executions": int, "outputs": dict}
+            ),
+            "messages": Schema(("history", "message"), {"fields": dict}),
             "steps": Schema(
                 self.levels,
                 {
@@ -194,19 +215,24 @@ class DSPySource(Source):
     async def events(self, table: str) -> AsyncIterator[Event]:
         for path in self.paths:
             key = (("history", str(path)),)
-            steps = await self._load(path)
+            history = await self._load(path)
+            steps = history.steps
             if table == "histories":
                 yield RowAdded(
                     Row(
                         key,
                         {
-                            "program": "react" if steps[0]["kind"] == "react" else "rlm",
+                            "program": history.program,
+                            "n_messages": len(history.messages),
                             "n_steps": len(steps),
                             "n_executions": sum(s["kind"] == "entry" for s in steps),
-                            "outputs": steps[-1]["outputs"],
+                            "outputs": steps[-1]["outputs"] if steps else {},
                         },
                     )
                 )
+            elif table == "messages":
+                for i, fields in enumerate(history.messages, 1):
+                    yield RowAdded(Row((*key, ("message", i)), {"fields": fields}))
             else:
                 for event in emit_step_events(
                     key, steps, table, call_extra=lambda _, call: {"call_id": call["id"], "is_error": call["is_error"]}
@@ -215,12 +241,15 @@ class DSPySource(Source):
             yield Closed(key)
 
 
-def read_dspy(path: str | Path | Iterable[str | Path]) -> DSPySource:
-    """Read DSPy RLM or ReAct history JSON from a file, directory (recursive), glob or list of files."""
+def read_dspy(path: str | Path | Iterable[str | Path], *, allow_generic: bool = False) -> DSPySource:
+    """Read DSPy history JSON from a file, directory (recursive), glob or list of files.
+
+    Set allow_generic=True to also expose custom histories as messages without inferring steps.
+    """
     paths = sorted(set(find_files(path, "*.json")))
     for file in paths:
         if not file.is_file():
             raise FileNotFoundError(f"not a DSPy history file: {file}")
     if not paths:
         raise FileNotFoundError(f"no DSPy history files found at {path}")
-    return DSPySource(paths)
+    return DSPySource(paths, allow_generic=allow_generic)
