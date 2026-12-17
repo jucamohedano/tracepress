@@ -334,13 +334,54 @@ def test_react_result_order_and_replay(tmp_path, histories, react_history):
     assert tp.replay(src, seed=2, shuffle_within=4, duplicates=0.5).tool_calls.collect() == calls
 
 
-@pytest.mark.parametrize("problem", ["missing", "duplicate", "unmatched", "duplicate_call", "mixed"])
+def test_request_only_predict_and_cot(tmp_path):
+    calls = dspy.ToolCalls(tool_calls=[{"name": "lookup", "args": {"n": 0}}])
+    predict = {"question": "First?", "tool_calls": calls}
+    cot = {"question": "Again?", "reasoning": "Verify", "tool_calls": calls}
+    src = tp.read.dspy(write_history(tmp_path / "tools.json", predict, cot))
+    (history,) = src.histories.collect()
+    steps = src.steps.collect()
+    assert history.program == "tools" and [step.kind for step in steps] == ["tools", "tools"]
+    assert [(r.step, r.call_id, r.result, r.is_error) for r in src.tool_calls.collect()] == [
+        (1, None, None, None),
+        (2, None, None, None),
+    ]
+
+    async def closes():
+        return [event async for event in src.events("tool_calls") if isinstance(event, Closed)]
+
+    assert asyncio.run(closes()) == [Closed(step.key) for step in steps] + [Closed(history.key)]
+
+
+def test_partial_results(tmp_path, react_history):
+    first, _, submit = json.loads(react_history)["messages"]
+    tools = first["tool_calls"]
+    results = tools["tool_call_results"]["tool_call_results"]
+    results.pop(0)
+    results[0]["value"] = None
+    pending = submit["tool_calls"]["tool_calls"][0]
+    del pending["id"]
+    turn = {"tool_calls": {"tool_calls": [pending]}}
+    src = tp.read.dspy(write_history(tmp_path / "partial.json", turn, first))
+    (history,) = src.histories.collect()
+    assert history.program == "react" and history.outputs == {}
+    start, end = src.steps.collect()
+    assert start.kind == end.kind == "react" and start.outputs == {}
+    request, missing, success = src.tool_calls.collect()
+    assert request.name == "submit" and request.call_id is None and request.is_error is None
+    assert missing.result is None and missing.is_error is None
+    assert success.result is None and success.is_error is False
+
+
+@pytest.mark.parametrize("problem", ["no_id", "name", "duplicate", "unmatched", "duplicate_call", "mixed"])
 def test_bad_react_turn(tmp_path, react_history, problem):
     first, _, submit = json.loads(react_history)["messages"]
     tools = first["tool_calls"]
     results = tools["tool_call_results"]["tool_call_results"]
-    if problem == "missing":
-        results.pop()
+    if problem == "no_id":
+        del results[0]["call_id"]
+    elif problem == "name":
+        results[0]["name"] = "other"
     elif problem == "duplicate":
         results.append(results[0])
     elif problem == "unmatched":

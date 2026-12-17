@@ -57,43 +57,56 @@ def _rlm_step(message: dict) -> dict:
     }
 
 
-def _react_calls(group: dict) -> list[dict]:
-    """Match results by ID within this turn, keeping the original request order."""
+def _tool_calls(group: dict) -> list[dict]:
+    """Keep every request, matching recorded results by ID within this turn only."""
     requests = group["tool_calls"]
-    results = group["tool_call_results"]["tool_call_results"]
+    wrapper = group.get("tool_call_results")
+    results = [] if wrapper is None else wrapper["tool_call_results"]
     if not isinstance(requests, list) or not requests or not isinstance(results, list):
-        raise ValueError("expected ReAct calls and results")
-    by_id = {result["call_id"]: result for result in results}
-    if len(by_id) != len(results):
-        raise ValueError("duplicate tool result ID")
+        raise ValueError("expected tool requests and optional results")
+    by_id = {}
+    for result in results:
+        ident = result["call_id"]
+        if not isinstance(ident, str) or not ident or ident in by_id:
+            raise ValueError("missing or duplicate tool result ID")
+        if not isinstance(result["is_error"], bool):
+            raise TypeError("invalid tool error flag")
+        by_id[ident] = result
+
     calls = []
+    seen = set()
     for request in requests:
-        ident, name, args = request["id"], request["name"], request["args"]
+        ident, name, args = request.get("id"), request["name"], request["args"]
+        if not isinstance(name, str) or not name or not isinstance(args, dict):
+            raise ValueError("invalid tool request")
+        if ident is not None:
+            if not isinstance(ident, str) or not ident or ident in seen:
+                raise ValueError("invalid or duplicate tool request ID")
+            seen.add(ident)
         result = by_id.pop(ident, None)
-        if not isinstance(ident, str) or not isinstance(name, str) or result is None or result["name"] != name:
-            raise ValueError("expected a matching result for each tool call")
-        if not isinstance(args, dict) or not isinstance(result["is_error"], bool):
-            raise TypeError("invalid ReAct tool arguments or error flag")
-        calls.append(
-            {"id": ident, "name": name, "arguments": args, "result": result["value"], "is_error": result["is_error"]}
-        )
+        call = {"id": ident, "name": name, "arguments": args, "result": None, "is_error": None}
+        if result is not None:
+            if result["name"] != name:
+                raise ValueError("tool result name does not match request")
+            call.update(result=result["value"], is_error=result["is_error"])
+        calls.append(call)
     if by_id:
         raise ValueError("unexpected tool result")
     return calls
 
 
-def _react_step(message: dict) -> dict:
-    calls = _react_calls(message["tool_calls"])
+def _tool_step(message: dict) -> dict:
+    calls = _tool_calls(message["tool_calls"])
     # ReAct appends the successful submit return value to the event as output fields.
     outputs = {}
     for call in calls:
-        if call["name"] == "submit" and not call["is_error"]:
+        if call["name"] == "submit" and call["is_error"] is False:
             outputs = call["result"]
             if not isinstance(outputs, dict) or any(k not in message or message[k] != v for k, v in outputs.items()):
                 raise ValueError("inconsistent ReAct submission")
     reserved = {"turn_budget", "next_thought", "tool_calls", *outputs}
     return {
-        "kind": "react",
+        "kind": "react" if "turn_budget" in message or "next_thought" in message or outputs else "tools",
         "inputs": {k: v for k, v in message.items() if k not in reserved},
         "outputs": outputs,
         "turn_budget": message.get("turn_budget"),
@@ -106,7 +119,7 @@ def _react_step(message: dict) -> dict:
 def _step(message: dict) -> dict:
     # RLM inputs can themselves be named tool_calls, so prefer the tagged entry.
     if "tool_calls" in message and not is_repl_event(message):
-        fields = _react_step(message)
+        fields = _tool_step(message)
     else:
         fields = _rlm_step(message)
     return {
@@ -147,7 +160,7 @@ def _load_history(path: Path, *, allow_generic: bool = False) -> _History:
             # Never reinterpret a malformed agent event as an ordinary message.
             if message.keys() & {"repl_entry", "tool_calls", "next_thought", "turn_budget"}:
                 step = _step(message)
-                kind = "react" if step["kind"] == "react" else "rlm"
+                kind = "tools" if step["kind"] in ("tools", "react") else "rlm"
                 steps.append(step)
             elif allow_generic:
                 kind = "generic"
@@ -158,6 +171,11 @@ def _load_history(path: Path, *, allow_generic: bool = False) -> _History:
             program = kind
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"{path}: invalid DSPy history event at message {i}") from exc
+    # A ReAct turn can lack a thought or budget. Classify the history as a whole.
+    if program == "tools" and any(step["kind"] == "react" for step in steps):
+        program = "react"
+        for step in steps:
+            step["kind"] = program
     return _History(program, messages, steps)
 
 
