@@ -81,9 +81,30 @@ failed_calls = src.tool_calls.filter(lambda row: row.is_error).collect()
 
 | Table | Key | Columns |
 |---|---|---|
-| `histories` | `history` (path string) | `program` (`"react"`, `"tools"` or `"rlm"`), `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `histories` | `history` (path string) | `program` (`"react"`, `"tools"`, `"rlm"` or `"generic"`), `n_messages`, `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `messages` | `history > message` (one-based ordinal) | `payload` (sanitized original message dictionary, including unknown fields) |
 | `steps` | `history > step` (one-based message order) | `kind`, `iteration`, `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, and the shared step columns |
 | `tool_calls` | `history > step > call` (zero-based within a turn) | `call_id`, `name`, `arguments`, `result`, `is_error`, `timestamp` (`None`) |
+
+`tp.read.dspy(path)` interprets ReAct, tool and RLM histories by default. For every accepted history,
+`src.messages` keeps the original message dictionaries in `payload`, including unknown keys and
+nested JSON values. Inline base64 media URLs are replaced with `[media omitted]`.
+
+For other histories with a nonempty `messages` list of JSON objects, opt in with `allow_generic=True`.
+TracePress preserves those messages without inferring steps, calls or outputs. For example, count
+messages with an `answer` key in each file, even if its value is `false` or `null`:
+
+```python
+src = tp.read.dspy("histories/", allow_generic=True)
+answers = src.messages.map(
+    lambda row: {"has_answer": "answer" in row.payload}, columns={"has_answer": bool}
+)
+counts = answers.group_by("history").reduce(
+    lambda rows: {"n_answers": sum(r.has_answer for r in rows)}, columns={"n_answers": int}
+).collect()
+```
+
+Generic histories have `program="generic"`, zero steps and executions, and `outputs={}`.
 
 **Tool requests** saved in the native `tool_calls` field produce one step per turn. The reader
 labels these histories `tools` unless a turn includes `turn_budget`, `next_thought` or a successful
@@ -104,7 +125,9 @@ The reader doesn't create user steps, reconstruct turns, or infer timestamps, mo
 or parent links.
 
 Pass a JSON file, a directory (searched recursively for `*.json`), a glob or a list of files.
-A directory can mix formats, but each file must use just one.
+A directory can mix formats, but each file must use just one. Even with `allow_generic=True`,
+`repl_entry`, `tool_calls`, `turn_budget` and `next_thought` are reserved. Malformed ReAct or RLM
+messages never fall back to generic handling.
 Empty histories and malformed messages are rejected during collection with `ValueError`;
 message errors include the file and message index. Missing files raise `FileNotFoundError`.
 

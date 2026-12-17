@@ -4,6 +4,7 @@ import json
 import dspy
 import pytest
 from dspy.primitives.repl_types import EXTRACT_FALLBACK, REPLEntry, build_repl_event
+from fakes import FuncLM
 
 import tracepress as tp
 from tracepress.rows import Closed, RowAdded
@@ -53,7 +54,13 @@ def test_continued_history(histories):
     src = tp.read.dspy(histories[0])
     (history,) = src.histories.collect()
     assert history.key == (("history", str(histories[0])),)
-    assert history.values == {"program": "rlm", "n_steps": 3, "n_executions": 3, "outputs": {"count": 2}}
+    assert history.values == {
+        "program": "rlm",
+        "n_messages": 3,
+        "n_steps": 3,
+        "n_executions": 3,
+        "outputs": {"count": 2},
+    }
 
     first, error, last = src.steps.collect()
     assert [r.key for r in (first, error, last)] == [(*history.key, ("step", i)) for i in (1, 2, 3)]
@@ -135,18 +142,19 @@ def test_join_reads_each_history_once(histories, monkeypatch):
     from tracepress.sources import dspy as source
 
     reads = []
-    load = source._load_steps
+    load = source._load_history
 
-    def counting(path):
+    def counting(path, **kwargs):
         reads.append(path)
-        return load(path)
+        return load(path, **kwargs)
 
-    monkeypatch.setattr(source, "_load_steps", counting)
+    monkeypatch.setattr(source, "_load_history", counting)
     src = tp.read.dspy(histories)
     joined = src.steps.join(src.histories, on="history", columns=["n_steps"])
     assert not reads
     rows = joined.collect()
     assert [r.n_steps for r in rows] == [3, 3, 3, 2, 2]
+    assert len(src.messages.collect()) == 5
     assert reads == list(histories)
 
 
@@ -386,3 +394,86 @@ def test_bad_react_turn(tmp_path, react_history, problem):
     with pytest.raises(ValueError, match="message 2") as exc:
         tp.read.dspy(path).steps.collect()
     assert str(path) in str(exc.value)
+
+
+def test_generic_messages_are_opt_in(tmp_path):
+    first = {"question": "How many?", "count": 0, "extra": [False, None, {"score": 1.5}]}
+    path = write_history(tmp_path / "custom.json", first, {"photo": dspy.Image(DATA_URI)}, first)
+    with pytest.raises(ValueError, match="message 1"):
+        tp.read.dspy(path).messages.collect()
+
+    src = tp.read.dspy([path, path], allow_generic=True)
+    (history,) = src.histories.collect()
+    assert history.values == {"program": "generic", "n_messages": 3, "n_steps": 0, "n_executions": 0, "outputs": {}}
+    rows = src.messages.collect()
+    assert [r.key for r in rows] == [(("history", str(path)), ("message", i)) for i in (1, 2, 3)]
+    assert [r.payload for r in rows] == [first, {"photo": "[image omitted]"}, first]
+    assert type(rows[0].payload["count"]) is int and rows[0].payload["extra"][0] is False
+    mapped = src.messages.map(lambda r: {"count": r.payload.get("count", -1)}, columns={"count": int})
+    assert [r.count for r in mapped.collect()] == [0, -1, 0]
+    assert tp.replay(src, seed=2, shuffle_within=3, duplicates=1.0).messages.collect() == rows
+
+
+@pytest.mark.asyncio
+async def test_generic_history_closes(tmp_path):
+    paths = [write_history(tmp_path / name, {}) for name in ("a.json", "b.json")]
+    src = tp.read.dspy(tmp_path, allow_generic=True)
+    closes = [Closed((("history", str(path)),)) for path in paths]
+    for table in ("steps", "tool_calls"):
+        assert [event async for event in src.events(table)] == closes
+    events = [event async for event in src.events("messages")]
+    assert events[1::2] == closes
+    for event, path in zip(events[::2], paths, strict=True):
+        assert isinstance(event, RowAdded) and event.row.history == str(path)
+
+
+def test_messages_across_programs(tmp_path, react_history):
+    generic = write_history(tmp_path / "generic.json", {"answer": 1})
+    react = write_history(tmp_path / "react.json", *json.loads(react_history)["messages"])
+    rlm = write_history(tmp_path / "rlm.json", execution("1/1", "pass", "", inputs={"custom": [1]}))
+    src = tp.read.dspy(tmp_path, allow_generic=True)
+    assert [(r.program, r.n_messages) for r in src.histories.collect()] == [("generic", 1), ("react", 3), ("rlm", 1)]
+    assert [(r.history, r.message, r.payload) for r in src.messages.collect()] == [
+        (str(path), i, fields)
+        for path in (generic, react, rlm)
+        for i, fields in enumerate(json.loads(path.read_text(encoding="utf-8"))["messages"], 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [[], {}, [None], [{"repl_entry": {}}], [{"tool_calls": []}], [{"turn_budget": "1"}], [{"next_thought": "x"}]],
+)
+def test_generic_opt_in_still_validates_messages(tmp_path, messages):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps({"messages": messages}), encoding="utf-8")
+    with pytest.raises(ValueError) as exc:
+        tp.read.dspy(path, allow_generic=True).messages.collect()
+    assert str(path) in str(exc.value)
+
+
+def test_generic_opt_in_rejects_mixed_history(tmp_path, react_history):
+    generic = {"answer": 1}
+    react = json.loads(react_history)["messages"][0]
+    rlm = execution("1/1", "pass", "")
+    for pair in ((generic, react), (rlm, generic), (react, rlm)):
+        path = write_history(tmp_path / "mixed.json", *pair)
+        with pytest.raises(ValueError, match="message 2"):
+            tp.read.dspy(path, allow_generic=True).messages.collect()
+
+
+def test_message_lm_operators(tmp_path):
+    path = write_history(tmp_path / "notes.json", {"fields": "first"}, {"fields": "second"})
+    messages = tp.read.dspy(path, allow_generic=True).messages
+    lm = FuncLM(lambda f: {"note": json.loads(f["payload"])["fields"]})
+    notes = messages.lm_map("payload -> note", lm=lm, on_error="raise")
+    assert [row.note for row in notes.collect()] == ["first", "second"]
+
+    grouped = messages.group_by("history")
+    reduce_lm = FuncLM(lambda f: {"both": "first" in str(f) and "second" in str(f)})
+    (summary,) = grouped.lm_reduce("payload -> both: bool", lm=reduce_lm, on_error="raise").collect()
+    assert summary.both is True
+
+    fold_lm = FuncLM(lambda f: {"trail": f["previous_trail"] + "|" + json.loads(f["payload"])["fields"]})
+    (folded,) = grouped.lm_fold("trail, payload -> trail", lm=fold_lm).collect()
+    assert folded.trail == "|first|second"

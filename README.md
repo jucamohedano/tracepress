@@ -143,6 +143,8 @@ On the sample job (10 trials, 173 LM calls, $0.03), part of the output reads:
 
 [Examples](https://github.com/Ziems/tracepress/tree/main/examples) include an offline walkthrough
 for [DSPy 3.5 ReAct and RLM histories](https://docs.tracepress.ai/guides/sources#dspy-react-and-rlm-histories).
+`tp.read.dspy(path).messages` preserves custom fields alongside the interpreted `steps` and `tool_calls`.
+For other DSPy histories, use `tp.read.dspy(path, allow_generic=True)` to read messages without inferring steps.
 For the Harbor examples, use a job such as one from
 `harbor run -d terminal-bench-sample@2.0 -a claude-code -m anthropic/claude-opus-5-5`.
 

@@ -48,7 +48,7 @@ See [Load trace sources](/guides/sources).
 |---|---|---|
 | `tp.read.harbor(path, tasks=None, limit=None)` | A Harbor job, its `trials/` directory, or a directory of jobs. | `trials`, `steps`, `tool_calls`, `tests` (`dataset > task > trial > step`) |
 | `tp.read.atif(path)` | ATIF trajectories: a file, directory, glob or list. | `trajectories`, `steps`, `tool_calls` (`trajectory > step`) |
-| `tp.read.dspy(path)` | DSPy history JSON: a file, recursive directory, glob or list of files. | `histories` (`history`), `steps` (`history > step`), `tool_calls` (`history > step > call`) |
+| `tp.read.dspy(path, *, allow_generic=False)` | DSPy history JSON: a file, recursive directory, glob or list of files. | `histories` (`history`), `messages` (`history > message`), `steps` (`history > step`), `tool_calls` (`history > step > call`) |
 | `tp.read.claude_code(path=None, project=None, limit=None, subagents=True, inherited=False)` | Claude Code or Agent SDK sessions, `~/.claude/projects` by default. | `sessions`, `steps`, `tool_calls` (`project > session > step`) |
 | `tp.read.codex(path=None, project=None, limit=None)` | Codex CLI sessions, `~/.codex/sessions` by default. | same as Claude Code |
 | `tp.read.otel(path)` | OTLP JSON files: a file, directory, glob or list. | `traces`, `spans`, `steps`, `tool_calls` (`trace > step`) |
@@ -57,10 +57,13 @@ See [Load trace sources](/guides/sources).
 | `tp.from_pandas(df, levels)` | A DataFrame; `levels` are the key columns, outermost first. | a single table |
 | `tp.from_rows(rows, schema=None)` | Rows you collected earlier. Pass `schema=` to keep grain metadata. | a single table |
 
-### `tp.read.dspy(path)`
+### `tp.read.dspy(path, *, allow_generic=False)`
 
-Reads one native DSPy 3.5 history per file. RLM, ReAct and structured tool requests are recognized.
-Keep the serialized key order around `repl_entry` (RLM). Requests without results have `is_error=None`.
+Reads one native DSPy 3.5 history per file. RLM, ReAct and structured tool requests are recognized by default.
+Keep the serialized key order around `repl_entry` (RLM). Requests without results have `is_error=None`. `allow_generic=True`
+also accepts other nonempty `messages` lists of objects without inferring steps or calls.
+The `n_messages` column in `histories` counts all messages. Each `messages` row has key `(("history", str(path)), ("message", i))`
+with `i` starting at 1, and `payload` holds the sanitized message dictionary, including unknown keys.
 Each file closes once per table. Invalid or empty histories raise `ValueError`
 during collection; missing files raise `FileNotFoundError`. See
 [DSPy ReAct and RLM histories](/guides/sources#dspy-react-and-rlm-histories) for the columns and an offline example.

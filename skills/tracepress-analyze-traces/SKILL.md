@@ -101,6 +101,10 @@ For live or streamed traces, use the `tracepress-stream-traces` skill instead.
    `tp.read.dspy(path)` reads one native DSPy 3.5 tool, `dspy.ReAct` or `dspy.RLM` history per JSON file (save it with
    `result.history.model_dump_json()`). Use a file, recursive directory, glob or list of files.
    Don't sort the JSON keys: their positions around `tool_calls` or `repl_entry` separate inputs from outputs.
+   Use `src.messages` for the sanitized original dictionaries (`row.payload`, including custom keys).
+   `tp.read.dspy(path, allow_generic=True)` also accepts other nonempty `messages` lists of objects.
+   Generic histories have `n_messages` but no step or call rows. Use `.map(fn, columns={...})` to
+   extract typed fields, then `.group_by("history")` to summarize each file. For native histories,
    `histories` includes `n_steps`, `n_executions` (REPL only) and final `outputs`; `steps` has one row
    per message (`history > step`). Inspect `src.tool_calls.collect()` for native `tool_calls` requests.
    IDs are turn-local and may be `None`. Check `is_error`: `True` means failure, `False` success
