@@ -56,43 +56,56 @@ def _rlm_step(message: dict) -> dict:
     }
 
 
-def _react_calls(group: dict) -> list[dict]:
-    """Match results by ID within this turn, keeping the original request order."""
+def _tool_calls(group: dict) -> list[dict]:
+    """Keep every request, matching recorded results by ID within this turn only."""
     requests = group["tool_calls"]
-    results = group["tool_call_results"]["tool_call_results"]
+    wrapper = group.get("tool_call_results")
+    results = [] if wrapper is None else wrapper["tool_call_results"]
     if not isinstance(requests, list) or not requests or not isinstance(results, list):
-        raise ValueError("expected ReAct calls and results")
-    by_id = {result["call_id"]: result for result in results}
-    if len(by_id) != len(results):
-        raise ValueError("duplicate tool result ID")
+        raise ValueError("expected tool requests and optional results")
+    by_id = {}
+    for result in results:
+        ident = result["call_id"]
+        if not isinstance(ident, str) or not ident or ident in by_id:
+            raise ValueError("missing or duplicate tool result ID")
+        if not isinstance(result["is_error"], bool):
+            raise TypeError("invalid tool error flag")
+        by_id[ident] = result
+
     calls = []
+    seen = set()
     for request in requests:
-        ident, name, args = request["id"], request["name"], request["args"]
+        ident, name, args = request.get("id"), request["name"], request["args"]
+        if not isinstance(name, str) or not name or not isinstance(args, dict):
+            raise ValueError("invalid tool request")
+        if ident is not None:
+            if not isinstance(ident, str) or not ident or ident in seen:
+                raise ValueError("invalid or duplicate tool request ID")
+            seen.add(ident)
         result = by_id.pop(ident, None)
-        if not isinstance(ident, str) or not isinstance(name, str) or result is None or result["name"] != name:
-            raise ValueError("expected a matching result for each tool call")
-        if not isinstance(args, dict) or not isinstance(result["is_error"], bool):
-            raise TypeError("invalid ReAct tool arguments or error flag")
-        calls.append(
-            {"id": ident, "name": name, "arguments": args, "result": result["value"], "is_error": result["is_error"]}
-        )
+        call = {"id": ident, "name": name, "arguments": args, "result": None, "is_error": None}
+        if result is not None:
+            if result["name"] != name:
+                raise ValueError("tool result name does not match request")
+            call.update(result=result["value"], is_error=result["is_error"])
+        calls.append(call)
     if by_id:
         raise ValueError("unexpected tool result")
     return calls
 
 
-def _react_step(message: dict) -> dict:
-    calls = _react_calls(message["tool_calls"])
+def _tool_step(message: dict) -> dict:
+    calls = _tool_calls(message["tool_calls"])
     # ReAct appends the successful submit return value to the event as output fields.
     outputs = {}
     for call in calls:
-        if call["name"] == "submit" and not call["is_error"]:
+        if call["name"] == "submit" and call["is_error"] is False:
             outputs = call["result"]
             if not isinstance(outputs, dict) or any(k not in message or message[k] != v for k, v in outputs.items()):
                 raise ValueError("inconsistent ReAct submission")
     reserved = {"turn_budget", "next_thought", "tool_calls", *outputs}
     return {
-        "kind": "react",
+        "kind": "react" if "turn_budget" in message or "next_thought" in message or outputs else "tools",
         "inputs": {k: v for k, v in message.items() if k not in reserved},
         "outputs": outputs,
         "turn_budget": message.get("turn_budget"),
@@ -105,7 +118,7 @@ def _react_step(message: dict) -> dict:
 def _step(message: dict) -> dict:
     # RLM inputs can themselves be named tool_calls, so prefer the tagged entry.
     if "tool_calls" in message and not is_repl_event(message):
-        fields = _react_step(message)
+        fields = _tool_step(message)
     else:
         fields = _rlm_step(message)
     return {
@@ -129,18 +142,21 @@ def _load_steps(path: Path) -> list[dict]:
         raise ValueError(f"{path}: invalid DSPy history JSON: {exc}") from exc
     messages = history.get("messages") if isinstance(history, dict) else None
     if not isinstance(messages, list) or not messages:
-        raise ValueError(f"{path}: expected a DSPy RLM or ReAct history with a non-empty messages list")
+        raise ValueError(f"{path}: expected a DSPy RLM, tool or ReAct history with a non-empty messages list")
     steps = []
     for i, message in enumerate(messages, 1):
         try:
             if not isinstance(message, dict):
                 raise TypeError("expected a message object")
             step = _step(message)
-            if steps and (step["kind"] == "react") != (steps[0]["kind"] == "react"):
+            if steps and (step["kind"] in ("react", "tools")) != (steps[0]["kind"] in ("react", "tools")):
                 raise ValueError("mixed RLM and ReAct messages")
             steps.append(step)
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"{path}: invalid DSPy history event at message {i}") from exc
+    if any(step["kind"] == "react" for step in steps):
+        for step in steps:
+            step["kind"] = "react"
     return steps
 
 
@@ -200,7 +216,7 @@ class DSPySource(Source):
                     Row(
                         key,
                         {
-                            "program": "react" if steps[0]["kind"] == "react" else "rlm",
+                            "program": steps[0]["kind"] if steps[0]["kind"] in ("react", "tools") else "rlm",
                             "n_steps": len(steps),
                             "n_executions": sum(s["kind"] == "entry" for s in steps),
                             "outputs": steps[-1]["outputs"],
@@ -216,7 +232,7 @@ class DSPySource(Source):
 
 
 def read_dspy(path: str | Path | Iterable[str | Path]) -> DSPySource:
-    """Read DSPy RLM or ReAct history JSON from a file, directory (recursive), glob or list of files."""
+    """Read DSPy RLM, tool or ReAct history JSON from a file, directory (recursive), glob or list of files."""
     paths = sorted(set(find_files(path, "*.json")))
     for file in paths:
         if not file.is_file():

@@ -291,7 +291,7 @@ Readers live under `tp.read.*` (bounded) and `tp.watch.*` (live).
 | `tp.read.codex` | Codex CLI rollout `.jsonl` | project > session > step | v1 |
 | `tp.read.otel` | OpenTelemetry spans (GenAI, OpenInference, OpenLLMetry) as OTLP JSON | trace > span, trace > step | v1 |
 | `tp.watch.otlp` | Live OTLP/HTTP receiver (protobuf or JSON) | trace > span, trace > step | v1 |
-| `tp.read.dspy` | Native DSPy 3.5 `dspy.RLM` history JSON | history > step | v1 |
+| `tp.read.dspy` | DSPy 3.5 tool, ReAct or RLM history JSON | history > step > call | v1 |
 | `tp.read.chatgpt` | ChatGPT conversation exports | conversation > message (branching tree) | planned |
 
 OpenTelemetry and ChatGPT exports are trees of variable depth, not fixed levels. The
@@ -333,23 +333,42 @@ Streaming:
 - `trajectory.json` appears to be written once, when the agent finishes, so live step-level
   streaming would need per-agent log tailing (e.g. Claude Code session `.jsonl`). Later.
 
-### DSPy RLM source
+### DSPy history source
 
-`tp.read.dspy(path)` takes one JSON file, a recursively searched directory, a glob, or a list of
-files. Each file contains one nonempty native `result.history.model_dump_json()` object.
+`tp.read.dspy(path)` takes one JSON file, a recursively searched directory,
+a glob, or a list of files. Each file holds one nonempty tool, ReAct or RLM history.
+Save with `result.history.model_dump_json()`. Summarize offline with
+`uv run --locked --no-sync python examples/explore_dspy.py histories/`.
 
 | Table | Grain | Columns |
 |---|---|---|
-| `histories` | `history` (path string) | `n_steps` (message count), `n_executions` (`entry` count), `outputs` (last message's output fields or `{}`) |
-| `steps` | `history > step` (one-based message ordinal) | `kind` (`entry` or `extract_fallback`), `iteration` (native label or `None`), `variables_info`, `inputs`, `outputs`, `code`, shared step columns |
+| `histories` | `history` (path string) | `program` (`"tools"`, `"react"` or `"rlm"`), `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `steps` | `history > step` (one-based message ordinal) | `kind` (`tools`, `react`, `entry` or `extract_fallback`), `iteration` (native label or `None`), `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, shared step columns |
+| `tool_calls` | `history > step > call` (zero-based within a turn) | `call_id`, `name`, `arguments`, `result`, `is_error`, `timestamp` (`None`) |
 
-Keys before `repl_entry` are inputs; keys after it are outputs. `iteration` and `variables_info`
+**Tool turns** produce one step per native `tool_calls` wrapper. `program` and `kind` are
+`tools` unless any turn has `turn_budget`, `next_thought` or a successful `submit`; then both
+are `react` throughout the history. `reasoning` holds `next_thought`;
+`turn_budget` is a string or `None`. Nonreserved fields before `tool_calls` are inputs and those
+after it are outputs. `message` is the JSON text of the outputs, or `None` if there are none.
+`observation` is `None`: look in the step's `tool_calls` list for results.
+
+Each list item has `id`, `name`, `arguments`, `result` and `is_error`. Arguments and results
+keep their serialized JSON types. The `tool_calls` table exposes the same calls, including
+`submit`, with `id` renamed to `call_id`. Missing or null request IDs stay `None`. Within a turn,
+non-null request IDs must be unique. Each result must match a request by ID and name, at most once.
+`is_error` is `True` for failure, `False` for success (even a null result), or `None` when no
+result was recorded (`result=None`). Only successful `submit` calls contribute submission outputs.
+RLM code never implies call rows. `n_executions` counts only REPL entries.
+
+**RLM**: Keys before `repl_entry` are inputs; keys after it are outputs. `iteration` and `variables_info`
 are exposed separately. Input/output dictionaries preserve order and JSON types without filling
 in missing fields. Inline base64 media URLs are omitted. Entries use `code` as `message` and interpreter output as
 `observation`. Fallbacks use the JSON text of `outputs` as `message`. Every step has
 `source="agent"`; the reader does not infer extra steps, turns, timestamps, model, grades, or
 parent links from the history.
 
+Formats may differ across files but not within a file.
 During collection, an invalid or empty history raises `ValueError`; invalid messages identify
 both the file and message index. Missing files raise `FileNotFoundError`. The bounded source
 emits one `Closed` with the history key after each file, on each table.

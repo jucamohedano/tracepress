@@ -1,6 +1,6 @@
 ---
 title: Load trace sources
-description: "Read traces from Harbor, ATIF, Claude Code, Codex, DSPy RLM, OpenTelemetry, or your own source."
+description: "Read traces from Harbor, ATIF, Claude Code, Codex, DSPy ReAct and RLM, OpenTelemetry, or your own source."
 ---
 
 Every source exposes one or more named **tables** as attributes (`src.steps`) or via
@@ -55,20 +55,20 @@ src.tool_calls  # project > session > step > call: name, arguments, result, is_e
 For Claude Code, `subagents=False` drops subagent sidechains and `inherited=True` keeps steps
 copied from an earlier resumed/forked session.
 
-## DSPy RLM histories
+## DSPy ReAct and RLM histories
 
-Save one native DSPy 3.5 `dspy.RLM` history per JSON file. TracePress is not needed to save it:
+Save one native DSPy 3.5 `dspy.ReAct` or `dspy.RLM` history per JSON file. No callbacks are needed:
 
 ```python
 from pathlib import Path
 
-# result is the prediction returned by your dspy.RLM call.
+# result is the prediction returned by your dspy.ReAct or dspy.RLM call.
 path = Path("histories/run.json")
 path.parent.mkdir(parents=True, exist_ok=True)
 path.write_text(result.history.model_dump_json(), encoding="utf-8")
 ```
 
-Don't sort the JSON keys: fields before `repl_entry` are inputs and fields after it are outputs.
+Don't sort the JSON keys: field order separates inputs from outputs.
 
 ```python
 import tracepress as tp
@@ -76,17 +76,27 @@ import tracepress as tp
 src = tp.read.dspy("histories/")
 executions = src.steps.filter(lambda row: row.kind == "entry")
 rows = executions.select("iteration", "code", "observation").collect()
+failed_calls = src.tool_calls.filter(lambda row: row.is_error).collect()
 ```
 
 | Table | Key | Columns |
 |---|---|---|
-| `histories` | `history` (file path) | `n_steps` (all messages), `n_executions` (`entry` messages), `outputs` (final message's output fields, or `{}`) |
-| `steps` | `history > step` (one-based message order) | `kind`, `iteration`, `variables_info`, `inputs`, `outputs`, `code`, and the shared step columns |
+| `histories` | `history` (path string) | `program` (`"react"`, `"tools"` or `"rlm"`), `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `steps` | `history > step` (one-based message order) | `kind`, `iteration`, `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, and the shared step columns |
+| `tool_calls` | `history > step > call` (zero-based within a turn) | `call_id`, `name`, `arguments`, `result`, `is_error`, `timestamp` (`None`) |
 
-Each step is an `entry` or `extract_fallback` and has `source="agent"`. Entries put the code
+**Tool requests** saved in the native `tool_calls` field produce one step per turn. The reader
+labels these histories `tools` unless a turn includes `turn_budget`, `next_thought` or a successful
+`submit`, which indicate ReAct. Only a successful `submit` supplies structured final outputs.
+
+Each request appears in `steps.tool_calls` and the `tool_calls` table. Within a turn, results
+match requests by ID, not position. A missing result gives `result=None, is_error=None`:
+execution is unknown. A successful call can return `None` with `is_error=False`. Duplicate
+non-null IDs and contradictory results are rejected. RLM code alone creates no tool rows.
+
+Each **RLM** step is an `entry` or `extract_fallback` and has `source="agent"`. Entries put the code
 in `message` and the interpreter output, including any error, in `observation`.
 Use `row.get("inputs")` for the step's input fields; `row.inputs()` is for lineage.
-Inline base64 media URLs are replaced with `[media omitted]`.
 Fallback steps use the JSON text of their output fields as `message`. `iteration` keeps the
 native label (such as `"2/5"`) when present. `inputs` and `outputs` keep JSON types; a missing
 field is not the same as `false` or `0`. `iteration` and `variables_info` are separate columns.
@@ -94,7 +104,8 @@ The reader doesn't create user steps, reconstruct turns, or infer timestamps, mo
 or parent links.
 
 Pass a JSON file, a directory (searched recursively for `*.json`), a glob or a list of files.
-Empty histories and malformed or non-RLM messages are rejected during collection with `ValueError`;
+A directory can mix formats, but each file must use just one.
+Empty histories and malformed messages are rejected during collection with `ValueError`;
 message errors include the file and message index. Missing files raise `FileNotFoundError`.
 
 Collecting and filtering rows runs locally without an LM. Histories can contain sensitive

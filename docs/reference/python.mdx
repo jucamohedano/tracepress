@@ -48,7 +48,7 @@ See [Load trace sources](/guides/sources).
 |---|---|---|
 | `tp.read.harbor(path, tasks=None, limit=None)` | A Harbor job, its `trials/` directory, or a directory of jobs. | `trials`, `steps`, `tool_calls`, `tests` (`dataset > task > trial > step`) |
 | `tp.read.atif(path)` | ATIF trajectories: a file, directory, glob or list. | `trajectories`, `steps`, `tool_calls` (`trajectory > step`) |
-| `tp.read.dspy(path)` | Native DSPy 3.5 `dspy.RLM` history JSON: a file, recursive directory, glob or list of files. | `histories` (`history`), `steps` (`history > step`) |
+| `tp.read.dspy(path)` | DSPy history JSON: a file, recursive directory, glob or list of files. | `histories` (`history`), `steps` (`history > step`), `tool_calls` (`history > step > call`) |
 | `tp.read.claude_code(path=None, project=None, limit=None, subagents=True, inherited=False)` | Claude Code or Agent SDK sessions, `~/.claude/projects` by default. | `sessions`, `steps`, `tool_calls` (`project > session > step`) |
 | `tp.read.codex(path=None, project=None, limit=None)` | Codex CLI sessions, `~/.codex/sessions` by default. | same as Claude Code |
 | `tp.read.otel(path)` | OTLP JSON files: a file, directory, glob or list. | `traces`, `spans`, `steps`, `tool_calls` (`trace > step`) |
@@ -59,11 +59,11 @@ See [Load trace sources](/guides/sources).
 
 ### `tp.read.dspy(path)`
 
-Reads one `result.history.model_dump_json()` object per file. `history` is the path string;
-`step` is the one-based ordinal of a message in that file. Keep the serialized key order around
-`repl_entry`. Each file closes once per table. Invalid or empty histories raise `ValueError`
+Reads one native DSPy 3.5 history per file. RLM, ReAct and structured tool requests are recognized.
+Keep the serialized key order around `repl_entry` (RLM). Requests without results have `is_error=None`.
+Each file closes once per table. Invalid or empty histories raise `ValueError`
 during collection; missing files raise `FileNotFoundError`. See
-[DSPy RLM histories](/guides/sources#dspy-rlm-histories) for the columns and an offline example.
+[DSPy ReAct and RLM histories](/guides/sources#dspy-react-and-rlm-histories) for the columns and an offline example.
 
 ### `tp.Source`
 
