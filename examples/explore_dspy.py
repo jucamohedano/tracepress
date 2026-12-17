@@ -30,7 +30,7 @@ def main():
     counts = src.steps.group_by("history").reduce(
         lambda rows: {
             "errors": sum((r.observation or "").startswith("[Error]") for r in rows)
-            + sum(c["is_error"] for r in rows for c in r.tool_calls)
+            + sum(c["is_error"] is True for r in rows for c in r.tool_calls)
         },
         columns={"errors": int},
     )
