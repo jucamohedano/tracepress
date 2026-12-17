@@ -193,7 +193,7 @@ class DSPySource(Source):
             "histories": Schema(
                 ("history",), {"program": str, "n_messages": int, "n_steps": int, "n_executions": int, "outputs": dict}
             ),
-            "messages": Schema(("history", "message"), {"fields": dict}),
+            "messages": Schema(("history", "message"), {"payload": dict}),
             "steps": Schema(
                 self.levels,
                 {
@@ -232,7 +232,7 @@ class DSPySource(Source):
                 )
             elif table == "messages":
                 for i, fields in enumerate(history.messages, 1):
-                    yield RowAdded(Row((*key, ("message", i)), {"fields": fields}))
+                    yield RowAdded(Row((*key, ("message", i)), {"payload": fields}))
             else:
                 for event in emit_step_events(
                     key, steps, table, call_extra=lambda _, call: {"call_id": call["id"], "is_error": call["is_error"]}

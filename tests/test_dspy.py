@@ -4,6 +4,7 @@ import json
 import dspy
 import pytest
 from dspy.primitives.repl_types import EXTRACT_FALLBACK, REPLEntry, build_repl_event
+from fakes import FuncLM
 
 import tracepress as tp
 from tracepress.rows import Closed, RowAdded
@@ -365,9 +366,9 @@ def test_generic_messages_are_opt_in(tmp_path):
     assert history.values == {"program": "generic", "n_messages": 3, "n_steps": 0, "n_executions": 0, "outputs": {}}
     rows = src.messages.collect()
     assert [r.key for r in rows] == [(("history", str(path)), ("message", i)) for i in (1, 2, 3)]
-    assert [r.fields for r in rows] == [first, {"photo": "[image omitted]"}, first]
-    assert type(rows[0].fields["count"]) is int and rows[0].fields["extra"][0] is False
-    mapped = src.messages.map(lambda r: {"count": r.fields.get("count", -1)}, columns={"count": int})
+    assert [r.payload for r in rows] == [first, {"photo": "[image omitted]"}, first]
+    assert type(rows[0].payload["count"]) is int and rows[0].payload["extra"][0] is False
+    mapped = src.messages.map(lambda r: {"count": r.payload.get("count", -1)}, columns={"count": int})
     assert [r.count for r in mapped.collect()] == [0, -1, 0]
     assert tp.replay(src, seed=2, shuffle_within=3, duplicates=1.0).messages.collect() == rows
 
@@ -391,7 +392,7 @@ def test_messages_across_programs(tmp_path, react_history):
     rlm = write_history(tmp_path / "rlm.json", execution("1/1", "pass", "", inputs={"custom": [1]}))
     src = tp.read.dspy(tmp_path, allow_generic=True)
     assert [(r.program, r.n_messages) for r in src.histories.collect()] == [("generic", 1), ("react", 3), ("rlm", 1)]
-    assert [(r.history, r.message, r.fields) for r in src.messages.collect()] == [
+    assert [(r.history, r.message, r.payload) for r in src.messages.collect()] == [
         (str(path), i, fields)
         for path in (generic, react, rlm)
         for i, fields in enumerate(json.loads(path.read_text(encoding="utf-8"))["messages"], 1)
@@ -418,3 +419,20 @@ def test_generic_opt_in_rejects_mixed_history(tmp_path, react_history):
         path = write_history(tmp_path / "mixed.json", *pair)
         with pytest.raises(ValueError, match="message 2"):
             tp.read.dspy(path, allow_generic=True).messages.collect()
+
+
+def test_message_lm_operators(tmp_path):
+    path = write_history(tmp_path / "notes.json", {"fields": "first"}, {"fields": "second"})
+    messages = tp.read.dspy(path, allow_generic=True).messages
+    lm = FuncLM(lambda f: {"note": json.loads(f["payload"])["fields"]})
+    notes = messages.lm_map("payload -> note", lm=lm, on_error="raise")
+    assert [row.note for row in notes.collect()] == ["first", "second"]
+
+    grouped = messages.group_by("history")
+    reduce_lm = FuncLM(lambda f: {"both": "first" in str(f) and "second" in str(f)})
+    (summary,) = grouped.lm_reduce("payload -> both: bool", lm=reduce_lm, on_error="raise").collect()
+    assert summary.both is True
+
+    fold_lm = FuncLM(lambda f: {"trail": f["previous_trail"] + "|" + json.loads(f["payload"])["fields"]})
+    (folded,) = grouped.lm_fold("trail, payload -> trail", lm=fold_lm).collect()
+    assert folded.trail == "|first|second"
