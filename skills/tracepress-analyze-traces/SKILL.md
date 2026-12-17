@@ -1,6 +1,6 @@
 ---
 name: tracepress-analyze-traces
-description: Analyze agent traces (Harbor jobs, ATIF trajectories, DSPy ReAct and RLM histories) with TracePress, LLM-powered map/reduce in Python. Use when asked to find failure modes, summarize or compare agent runs, explain why trials failed, or dig into steps, trials, tasks or benchmarks of agent traces.
+description: Analyze agent traces (Harbor jobs, ATIF trajectories, DSPy tool, ReAct and RLM histories) with TracePress, LLM-powered map/reduce in Python. Use when asked to find failure modes, summarize or compare agent runs, explain why trials failed, or dig into steps, trials, tasks or benchmarks of agent traces.
 ---
 
 # Analyzing agent traces with TracePress
@@ -98,18 +98,21 @@ For live or streamed traces, use the `tracepress-stream-traces` skill instead.
    file per trajectory, a `.jsonl` bundle with one per line, a directory of either, or a glob.
    Images in tool results are replaced with `[image omitted]`.
 
-   `tp.read.dspy(path)` reads one native DSPy 3.5 `dspy.ReAct` or `dspy.RLM` history per JSON file (save it with
+   `tp.read.dspy(path)` reads one native DSPy 3.5 tool, `dspy.ReAct` or `dspy.RLM` history per JSON file (save it with
    `result.history.model_dump_json()`). Use a file, recursive directory, glob or list of files.
    Don't sort the JSON keys: their positions around `tool_calls` or `repl_entry` separate inputs from outputs.
-   Use `src.messages` for the sanitized original dictionaries (`row.fields`, including custom keys).
+   Use `src.messages` for the sanitized original dictionaries (`row.payload`, including custom keys).
    `tp.read.dspy(path, allow_generic=True)` also accepts other nonempty `messages` lists of objects.
    Generic histories have `n_messages` but no step or call rows. Use `.map(fn, columns={...})` to
-   extract typed fields, then `.group_by("history")` to summarize each file. For ReAct and RLM,
+   extract typed fields, then `.group_by("history")` to summarize each file. For native histories,
    `histories` includes `n_steps`, `n_executions` (REPL only) and final `outputs`; `steps` has one row
-   per message (`history > step`). For ReAct, inspect `src.tool_calls.collect()`
-   for typed results, including `submit`. Call IDs are local to a turn. For RLM, use
+   per message (`history > step`). Inspect `src.tool_calls.collect()` for native `tool_calls` requests.
+   IDs are turn-local and may be `None`. Check `is_error`: `True` means failure, `False` success
+   (even for null), `None` no recorded result. Only successful `submit` contributes submission outputs.
+   Tool turns use `kind="tools"` unless any turn has `turn_budget`, `next_thought` or a successful
+   `submit`, making all turns `react`. Don't infer calls from RLM code. For REPL entries use
    `src.steps.filter(lambda r: r.kind == "entry").select("code", "observation").collect()`.
-   The repo's `uv run python examples/explore_dspy.py histories/` summarizes these histories
+   The repo's `uv run --locked --no-sync python examples/explore_dspy.py histories/` summarizes these histories
    offline. Histories can contain sensitive data; `--analyze` sends selected fields to OpenAI.
 
    Other sources, all with `steps` and `tool_calls` tables in the same step columns (so
