@@ -59,11 +59,11 @@ See [Load trace sources](/guides/sources).
 
 ### `tp.read.dspy(path, *, allow_generic=False)`
 
-By default, reads one native DSPy 3.5 ReAct or RLM `result.history.model_dump_json()` object per file.
-Keep the serialized key order around `tool_calls` (ReAct) or `repl_entry` (RLM). `allow_generic=True`
+Reads one native DSPy 3.5 history per file. RLM, ReAct and structured tool requests are recognized by default.
+Keep the serialized key order around `repl_entry` (RLM). Requests without results have `is_error=None`. `allow_generic=True`
 also accepts other nonempty `messages` lists of objects without inferring steps or calls.
 The `n_messages` column in `histories` counts all messages. Each `messages` row has key `(("history", str(path)), ("message", i))`
-with `i` starting at 1, and `fields` holds the sanitized message dictionary, including unknown keys.
+with `i` starting at 1, and `payload` holds the sanitized message dictionary, including unknown keys.
 Each file closes once per table. Invalid or empty histories raise `ValueError`
 during collection; missing files raise `FileNotFoundError`. See
 [DSPy ReAct and RLM histories](/guides/sources#dspy-react-and-rlm-histories) for the columns and an offline example.

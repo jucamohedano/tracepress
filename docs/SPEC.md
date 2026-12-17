@@ -291,7 +291,7 @@ Readers live under `tp.read.*` (bounded) and `tp.watch.*` (live).
 | `tp.read.codex` | Codex CLI rollout `.jsonl` | project > session > step | v1 |
 | `tp.read.otel` | OpenTelemetry spans (GenAI, OpenInference, OpenLLMetry) as OTLP JSON | trace > span, trace > step | v1 |
 | `tp.watch.otlp` | Live OTLP/HTTP receiver (protobuf or JSON) | trace > span, trace > step | v1 |
-| `tp.read.dspy` | DSPy 3.5 ReAct or RLM history JSON; generic histories by opt-in | history > message, history > step > call | v1 |
+| `tp.read.dspy` | DSPy 3.5 tool, ReAct or RLM history JSON; generic histories by opt-in | history > message, history > step > call | v1 |
 | `tp.read.chatgpt` | ChatGPT conversation exports | conversation > message (branching tree) | planned |
 
 OpenTelemetry and ChatGPT exports are trees of variable depth, not fixed levels. The
@@ -336,26 +336,31 @@ Streaming:
 ### DSPy history source
 
 `tp.read.dspy(path, *, allow_generic=False)` takes one JSON file, a recursively searched directory,
-a glob, or a list of files. By default each file must contain one nonempty ReAct or RLM history
-saved with `result.history.model_dump_json()`. All accepted histories preserve messages; only
-ReAct and RLM interpret them as steps.
+a glob, or a list of files. Each file holds one nonempty tool, ReAct or RLM history by default.
+Save with `result.history.model_dump_json()`. Summarize offline with
+`uv run --locked --no-sync python examples/explore_dspy.py histories/` (`--allow-generic` for custom messages).
 
 | Table | Grain | Columns |
 |---|---|---|
-| `histories` | `history` (path string) | `program` (`"react"`, `"rlm"` or `"generic"`), `n_messages`, `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
-| `messages` | `history > message` (one-based ordinal) | `fields` (sanitized original message dictionary, including unknown fields) |
-| `steps` | `history > step` (one-based message ordinal) | `kind` (`react`, `entry` or `extract_fallback`), `iteration` (native label or `None`), `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, shared step columns |
+| `histories` | `history` (path string) | `program` (`"tools"`, `"react"`, `"rlm"` or `"generic"`), `n_messages`, `n_steps`, `n_executions` (`entry` count), `outputs` (final output fields or `{}`) |
+| `messages` | `history > message` (one-based ordinal) | `payload` (sanitized original message dictionary, including unknown fields) |
+| `steps` | `history > step` (one-based message ordinal) | `kind` (`tools`, `react`, `entry` or `extract_fallback`), `iteration` (native label or `None`), `variables_info`, `turn_budget`, `inputs`, `outputs`, `code`, shared step columns |
 | `tool_calls` | `history > step > call` (zero-based within a turn) | `call_id`, `name`, `arguments`, `result`, `is_error`, `timestamp` (`None`) |
 
-**ReAct** produces one agent step (`kind="react"`) per turn. `reasoning` holds `next_thought`;
+**Tool turns** produce one step per native `tool_calls` wrapper. `program` and `kind` are
+`tools` unless any turn has `turn_budget`, `next_thought` or a successful `submit`; then both
+are `react` throughout the history. `reasoning` holds `next_thought`;
 `turn_budget` is a string or `None`. Nonreserved fields before `tool_calls` are inputs and those
 after it are outputs. `message` is the JSON text of the outputs, or `None` if there are none.
 `observation` is `None`: look in the step's `tool_calls` list for results.
 
 Each list item has `id`, `name`, `arguments`, `result` and `is_error`. Arguments and results
 keep their serialized JSON types. The `tool_calls` table exposes the same calls, including
-`submit`, with `id` renamed to `call_id`. IDs can repeat across turns. Within a turn, each ID
-must pair exactly one call with one result. RLM produces no call rows. `n_executions` counts only REPL entries, so it is zero for ReAct.
+`submit`, with `id` renamed to `call_id`. Missing or null request IDs stay `None`. Within a turn,
+non-null request IDs must be unique. Each result must match a request by ID and name, at most once.
+`is_error` is `True` for failure, `False` for success (even a null result), or `None` when no
+result was recorded (`result=None`). Only successful `submit` calls contribute submission outputs.
+RLM code never implies call rows. `n_executions` counts only REPL entries.
 
 **RLM**: Keys before `repl_entry` are inputs; keys after it are outputs. `iteration` and `variables_info`
 are exposed separately. Input/output dictionaries preserve order and JSON types without filling
@@ -366,7 +371,7 @@ parent links from the history.
 
 `allow_generic=True` also accepts a nonempty `messages` list of arbitrary JSON objects. Generic
 histories have `n_steps=0`, `n_executions=0`, `outputs={}` and no step or call rows. The keys
-`repl_entry`, `tool_calls`, `turn_budget` and `next_thought` still require valid RLM or ReAct
+`repl_entry`, `tool_calls`, `turn_budget` and `next_thought` still require valid RLM, tool or ReAct
 structure. Formats may differ across files but not within a file.
 During collection, an invalid or empty history raises `ValueError`; invalid messages identify
 both the file and message index. Missing files raise `FileNotFoundError`. The bounded source
