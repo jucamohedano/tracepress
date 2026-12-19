@@ -20,7 +20,7 @@ import tracepress as tp
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="A history JSON file or a directory of histories")
-    parser.add_argument("--analyze", action="store_true", help="Summarize each history with OpenAI (paid)")
+    parser.add_argument("--analyze", action="store_true", help="Summarize each history with the OpenAI API")
     args = parser.parse_args()
     src = tp.read.dspy(args.path)
 
